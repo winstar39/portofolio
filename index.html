@@ -71,6 +71,10 @@
         .tab-btn.active { background: #00d4ff; color: #050508; border-color: #00d4ff; }
         .tab-content { display: none; }
         .tab-content.active { display: block; }
+        .upload-field { display: block; width: 100%; padding: 10px; background: #0d0d12; border: 1px dashed #00d4ff; border-radius: 8px; color: #a1a1aa; margin-bottom: 10px; cursor: pointer; }
+        .upload-field input { width: 100%; color: #a1a1aa; }
+        .upload-preview { display: none; width: 100%; max-height: 180px; object-fit: contain; border-radius: 8px; margin-bottom: 10px; background: #0d0d12; }
+        .upload-preview.active { display: block; }
     </style>
 </head>
 <body>
@@ -267,7 +271,11 @@
                         <option value="seminar">Seminar</option>
                         <option value="akademik">Akademik</option>
                     </select>
-                    <input type="text" id="add-image" class="input-field" placeholder="URL Gambar (https://...)">
+                    <label class="upload-field" for="add-image-file">
+                        <span>Pilih foto sertifikat/lomba</span>
+                        <input type="file" id="add-image-file" accept="image/*">
+                    </label>
+                    <img id="cert-upload-preview" class="upload-preview" alt="Pratinjau sertifikat">
                     <button id="add-btn" class="btn-primary w-full text-sm">Tambah Sertifikat</button>
                 </div>
                 <div id="admin-list" class="space-y-2"></div>
@@ -280,7 +288,11 @@
                     <input type="text" id="add-proj-title" class="input-field" placeholder="Judul Project">
                     <input type="text" id="add-proj-desc" class="input-field" placeholder="Deskripsi singkat">
                     <input type="text" id="add-proj-tech" class="input-field" placeholder="Teknologi (pisahkan koma: HTML, JS, CSS)">
-                    <input type="text" id="add-proj-img" class="input-field" placeholder="URL Gambar Project">
+                    <label class="upload-field" for="add-proj-image-file">
+                        <span>Pilih foto project</span>
+                        <input type="file" id="add-proj-image-file" accept="image/*">
+                    </label>
+                    <img id="project-upload-preview" class="upload-preview" alt="Pratinjau project">
                     <input type="text" id="add-proj-link" class="input-field" placeholder="Link Project (https://...)">
                     <button id="add-proj-btn" class="btn-primary w-full text-sm">Tambah Project</button>
                 </div>
@@ -316,6 +328,8 @@
         let certificates = [];
         let projects = [];
         let isAdmin = false;
+        let selectedCertImage = "";
+        let selectedProjectImage = "";
 
         const body = document.body;
         const canvas = document.getElementById('particles-canvas');
@@ -347,8 +361,67 @@
             }
         }
 
-        function saveCerts() { try { localStorage.setItem(STORAGE_KEY_CERTS, JSON.stringify(certificates)); } catch (e) {} }
-        function saveProjects() { try { localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(projects)); } catch (e) {} }
+        function saveCerts() {
+            try {
+                localStorage.setItem(STORAGE_KEY_CERTS, JSON.stringify(certificates));
+                return true;
+            } catch (e) {
+                showToast('Foto terlalu besar untuk penyimpanan browser');
+                return false;
+            }
+        }
+        function saveProjects() {
+            try {
+                localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(projects));
+                return true;
+            } catch (e) {
+                showToast('Foto terlalu besar untuk penyimpanan browser');
+                return false;
+            }
+        }
+
+        function compressImage(file, maxWidth = 1200, quality = 0.82) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => {
+                    const img = new Image();
+                    img.onload = () => {
+                        const scale = Math.min(1, maxWidth / img.width);
+                        const canvas = document.createElement('canvas');
+                        canvas.width = Math.round(img.width * scale);
+                        canvas.height = Math.round(img.height * scale);
+                        const context = canvas.getContext('2d');
+                        context.drawImage(img, 0, 0, canvas.width, canvas.height);
+                        resolve(canvas.toDataURL('image/jpeg', quality));
+                    };
+                    img.onerror = reject;
+                    img.src = reader.result;
+                };
+                reader.onerror = reject;
+                reader.readAsDataURL(file);
+            });
+        }
+
+        function setupImageUpload(inputId, previewId, stateSetter) {
+            document.getElementById(inputId).addEventListener('change', async (event) => {
+                const file = event.target.files[0];
+                if (!file) return;
+                if (!file.type.startsWith('image/')) {
+                    showToast('Pilih file gambar!');
+                    event.target.value = '';
+                    return;
+                }
+                try {
+                    const dataUrl = await compressImage(file);
+                    stateSetter(dataUrl);
+                    const preview = document.getElementById(previewId);
+                    preview.src = dataUrl;
+                    preview.classList.add('active');
+                } catch (e) {
+                    showToast('Foto gagal diproses');
+                }
+            });
+        }
 
         // ================= PARTICLES =================
         function initParticles() {
@@ -438,9 +511,13 @@
                 img: img,
                 link: link || '#'
             });
-            saveProjects();
+            if (!saveProjects()) {
+                projects.pop();
+                return false;
+            }
             renderProjects();
             renderAdminProjList();
+            return true;
         }
 
         function deleteProject(id) {
@@ -533,6 +610,9 @@
 
         // ================= EVENTS =================
         function initEvents() {
+            setupImageUpload('add-image-file', 'cert-upload-preview', (dataUrl) => { selectedCertImage = dataUrl; });
+            setupImageUpload('add-proj-image-file', 'project-upload-preview', (dataUrl) => { selectedProjectImage = dataUrl; });
+
             document.getElementById('admin-btn').addEventListener('click', () => {
                 if(isAdmin) { openModal('admin-modal'); renderAdminList(); renderAdminProjList(); }
                 else openModal('login-modal');
@@ -557,28 +637,34 @@
             document.getElementById('add-btn').addEventListener('click', () => {
                 const title = document.getElementById('add-title').value;
                 const cat = document.getElementById('add-category').value;
-                const img = document.getElementById('add-image').value;
-                if(title && img) {
-                    certificates.push({ id: Date.now(), title: title, category: cat, img: img });
-                    saveCerts(); renderGallery(); renderAdminList();
+                if(title && selectedCertImage) {
+                    certificates.push({ id: Date.now(), title: title, category: cat, img: selectedCertImage });
+                    if (!saveCerts()) {
+                        certificates.pop();
+                        return;
+                    }
+                    renderGallery(); renderAdminList();
                     document.getElementById('add-title').value = '';
-                    document.getElementById('add-image').value = '';
+                    document.getElementById('add-image-file').value = '';
+                    document.getElementById('cert-upload-preview').classList.remove('active');
+                    selectedCertImage = '';
                     showToast('Sertifikat ditambahkan!');
-                } else { showToast('Isi semua field!'); }
+                } else { showToast('Isi judul dan pilih foto!'); }
             });
 
             document.getElementById('add-proj-btn').addEventListener('click', () => {
                 const title = document.getElementById('add-proj-title').value;
                 const desc = document.getElementById('add-proj-desc').value;
                 const tech = document.getElementById('add-proj-tech').value;
-                const img = document.getElementById('add-proj-img').value;
                 const link = document.getElementById('add-proj-link').value;
-                if(title && desc && img) {
-                    addProject(title, desc, tech, img, link);
+                if(title && desc && selectedProjectImage) {
+                    if (!addProject(title, desc, tech, selectedProjectImage, link)) return;
                     document.getElementById('add-proj-title').value = '';
                     document.getElementById('add-proj-desc').value = '';
                     document.getElementById('add-proj-tech').value = '';
-                    document.getElementById('add-proj-img').value = '';
+                    document.getElementById('add-proj-image-file').value = '';
+                    document.getElementById('project-upload-preview').classList.remove('active');
+                    selectedProjectImage = '';
                     document.getElementById('add-proj-link').value = '';
                     showToast('Project ditambahkan!');
                 } else { showToast('Isi judul, deskripsi, dan gambar!'); }
